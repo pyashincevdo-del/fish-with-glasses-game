@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Рыбалка: Поймай рыбку в очках</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    background: #0a3d62;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    color: #fff;
+    min-height: 100vh;
+    padding: 16px;
+  }
+  h1 { margin: 8px 0 4px; font-size: 24px; text-align: center; }
+  #sub { margin: 0 0 12px; opacity: 0.8; font-size: 14px; text-align: center; }
+  #wrap {
+    position: relative;
+    box-shadow: 0 8px 30px rgba(0,0,0,0.5);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  canvas { display: block; background: #87CEEB; touch-action: none; cursor: pointer; }
+  #hud {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    right: 10px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 18px;
+    font-weight: bold;
+    text-shadow: 0 2px 4px rgba(0,0,0,0.6);
+    pointer-events: none;
+  }
+  #overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(0,0,0,0.65);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 20px;
+  }
+  #overlay h2 { font-size: 28px; margin-bottom: 10px; }
+  #overlay p { font-size: 16px; max-width: 420px; line-height: 1.5; opacity: 0.9; }
+  button {
+    margin-top: 18px;
+    padding: 12px 28px;
+    font-size: 16px;
+    font-weight: bold;
+    border: none;
+    border-radius: 24px;
+    background: #f6b93b;
+    color: #1e272e;
+    cursor: pointer;
+  }
+  button:hover { background: #ffc857; }
+  #hidden { display: none; }
+  footer { margin-top: 14px; font-size: 12px; opacity: 0.6; text-align: center; }
+</style>
+</head>
+<body>
+  <h1>🎣 Рыбалка: Поймай рыбку в очках</h1>
+  <p id="sub">Зажми мышь / палец, чтобы опустить крючок. Отпусти, чтобы вытащить рыбку. Рыбка в очках и кепке — главный трофей!</p>
+  <div id="wrap">
+    <canvas id="game" width="800" height="500"></canvas>
+    <div id="hud">
+      <span id="score">Очки: 0</span>
+      <span id="timer">Время: 60</span>
+    </div>
+    <div id="overlay">
+      <h2 id="overlayTitle">Готов на рыбалку?</h2>
+      <p id="overlayText">У тебя 60 секунд. Лови обычных рыб на очки, но настоящая цель — поймать редкую рыбку в очках и бородатой кепке. Она стоит 50 очков!</p>
+      <button id="startBtn">Начать игру</button>
+    </div>
+  </div>
+  <footer>Сделано в Claude · холодные воды Балтики 🐟</footer>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const WATER_TOP = 90;
+
+const scoreEl = document.getElementById('score');
+const timerEl = document.getElementById('timer');
+const overlay = document.getElementById('overlay');
+const overlayTitle = document.getElementById('overlayTitle');
+const overlayText = document.getElementById('overlayText');
+const startBtn = document.getElementById('startBtn');
+
+let score = 0;
+let timeLeft = 60;
+let running = false;
+let timerInterval = null;
+
+// Hook / line state
+const dockX = W / 2;
+let hookY = WATER_TOP - 10;
+let hookX = dockX;
+let reeling = false; // true = pulling up
+let lowering = false; // mouse/touch held down
+let caughtFish = null; // fish currently attached to hook
+let catchAnimTimer = 0;
+const HOOK_SPEED = 3.2;
+const REEL_SPEED = 5.5;
+
+// Bubbles for ambience
+let bubbles = [];
+for (let i = 0; i < 18; i++) {
+  bubbles.push({
+    x: Math.random() * W,
+    y: WATER_TOP + Math.random() * (H - WATER_TOP),
+    r: 1.5 + Math.random() * 3,
+    speed: 0.3 + Math.random() * 0.6
+  });
+}
+
+// Fish class
+class Fish {
+  constructor(isTrophy) {
+    this.isTrophy = !!isTrophy;
+    this.depth = WATER_TOP + 40 + Math.random() * (H - WATER_TOP - 80);
+    this.baseY = this.depth;
+    this.dir = Math.random() < 0.5 ? 1 : -1;
+    this.x = this.dir === 1 ? -40 : W + 40;
+    this.speed = this.isTrophy ? (1.1 + Math.random() * 0.4) : (0.6 + Math.random() * 1.6);
+    this.size = this.isTrophy ? 34 : (12 + Math.random() * 10);
+    this.points = this.isTrophy ? 50 : Math.round(20 - this.size); // smaller regular fish = harder/worth a bit more, trophy fixed
+    if (!this.isTrophy) this.points = Math.max(5, this.points);
+    this.wobblePhase = Math.random() * Math.PI * 2;
+    this.color = this.isTrophy ? null : ['#ff6b6b','#feca57','#48dbfb','#1dd1a1','#ff9ff3'][Math.floor(Math.random()*5)];
+    this.caught = false;
+    this.alive = true;
+  }
+  update() {
+    if (this.caught) return;
+    this.x += this.speed * this.dir;
+    this.y = this.baseY + Math.sin((this.x * 0.02) + this.wobblePhase) * 8;
+    if ((this.dir === 1 && this.x > W + 50) || (this.dir === -1 && this.x < -50)) {
+      this.alive = false;
+    }
+  }
+  draw() {
+    const flip = this.dir === -1 ? -1 : 1;
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.scale(flip, 1);
+    if (this.isTrophy) {
+      drawTrophyFish(ctx, this.size);
+    } else {
+      drawRegularFish(ctx, this.size, this.color);
+    }
+    ctx.restore();
+  }
+}
+
+function drawRegularFish(c, s, color) {
+  c.fillStyle = color;
+  c.beginPath();
+  c.ellipse(0, 0, s, s * 0.55, 0, 0, Math.PI * 2);
+  c.fill();
+  // tail
+  c.beginPath();
+  c.moveTo(-s, 0);
+  c.lineTo(-s - s * 0.6, -s * 0.45);
+  c.lineTo(-s - s * 0.6, s * 0.45);
+  c.closePath();
+  c.fill();
+  // eye
+  c.fillStyle = '#1e272e';
+  c.beginPath();
+  c.arc(s * 0.55, -s * 0.12, s * 0.1, 0, Math.PI * 2);
+  c.fill();
+}
+
+function drawTrophyFish(c, s) {
+  // body - dorado/mahi style with yellow-green gradient and spots
+  const grad = c.createLinearGradient(-s, -s*0.6, s, s*0.6);
+  grad.addColorStop(0, '#2ecc71');
+  grad.addColorStop(0.5, '#f9ca24');
+  grad.addColorStop(1, '#f6b93b');
+  c.fillStyle = grad;
+  c.beginPath();
+  c.ellipse(0, 0, s, s * 0.62, 0, 0, Math.PI * 2);
+  c.fill();
+
+  // spots
+  c.fillStyle = 'rgba(30,30,30,0.35)';
+  for (let i = 0; i < 6; i++) {
+    const sx = -s * 0.5 + i * (s * 0.28);
+    const sy = (i % 2 === 0 ? -1 : 1) * s * 0.22;
+    c.beginPath();
+    c.arc(sx, sy, s * 0.07, 0, Math.PI * 2);
+    c.fill();
+  }
+
+  // tail
+  c.fillStyle = '#f9ca24';
+  c.beginPath();
+  c.moveTo(-s, 0);
+  c.lineTo(-s - s * 0.7, -s * 0.55);
+  c.lineTo(-s - s * 0.7, s * 0.55);
+  c.closePath();
+  c.fill();
+
+  // dorsal fin
+  c.fillStyle = '#2ecc71';
+  c.beginPath();
+  c.moveTo(-s * 0.2, -s * 0.55);
+  c.quadraticCurveTo(s * 0.3, -s * 1.15, s * 0.6, -s * 0.5);
+  c.closePath();
+  c.fill();
+
+  // --- face: glasses, cap, beard ---
+  const fx = s * 0.55, fy = -s * 0.05;
+
+  // beard
+  c.fillStyle = '#5c4033';
+  c.beginPath();
+  c.moveTo(fx - s*0.05, fy + s*0.15);
+  c.quadraticCurveTo(fx + s*0.25, fy + s*0.55, fx + s*0.1, fy + s*0.7);
+  c.quadraticCurveTo(fx - s*0.15, fy + s*0.55, fx - s*0.15, fy + s*0.15);
+  c.closePath();
+  c.fill();
+
+  // glasses
+  c.strokeStyle = '#1e272e';
+  c.lineWidth = Math.max(1.5, s * 0.06);
+  c.beginPath();
+  c.arc(fx - s*0.18, fy, s * 0.16, 0, Math.PI * 2);
+  c.stroke();
+  c.beginPath();
+  c.arc(fx + s*0.2, fy, s * 0.16, 0, Math.PI * 2);
+  c.stroke();
+  c.beginPath();
+  c.moveTo(fx - s*0.02, fy);
+  c.lineTo(fx + s*0.04, fy);
+  c.stroke();
+  // lens tint
+  c.fillStyle = 'rgba(135,206,235,0.55)';
+  c.beginPath(); c.arc(fx - s*0.18, fy, s*0.13, 0, Math.PI*2); c.fill();
+  c.beginPath(); c.arc(fx + s*0.2, fy, s*0.13, 0, Math.PI*2); c.fill();
+
+  // cap (black, with brim) sitting on top of head
+  c.fillStyle = '#1e272e';
+  c.beginPath();
+  c.arc(fx, fy - s * 0.32, s * 0.32, Math.PI, Math.PI * 2);
+  c.fill();
+  c.beginPath();
+  c.ellipse(fx + s*0.18, fy - s * 0.32, s * 0.26, s * 0.09, 0, 0, Math.PI * 2);
+  c.fill();
+}
+
+let fishes = [];
+let spawnTimer = 0;
+let trophySpawned = false;
+
+function spawnFish() {
+  // ~1 in 7 chance of trophy if not already on screen, otherwise regular
+  const trophyOnScreen = fishes.some(f => f.isTrophy && f.alive);
+  let isTrophy = false;
+  if (!trophyOnScreen && Math.random() < 0.16) isTrophy = true;
+  fishes.push(new Fish(isTrophy));
+}
+
+// Input handling
+let pointerDown = false;
+function setLowering(v) { lowering = v; }
+
+canvas.addEventListener('mousedown', (e) => { if (running) { pointerDown = true; setLowering(true); } });
+window.addEventListener('mouseup', () => { pointerDown = false; setLowering(false); });
+canvas.addEventListener('touchstart', (e) => { if (running) { pointerDown = true; setLowering(true); e.preventDefault(); } }, {passive:false});
+window.addEventListener('touchend', () => { pointerDown = false; setLowering(false); });
+
+function resetHook() {
+  hookY = WATER_TOP - 10;
+  caughtFish = null;
+  reeling = false;
+}
+
+function update() {
+  // bubbles
+  for (const b of bubbles) {
+    b.y -= b.speed;
+    if (b.y < WATER_TOP) { b.y = H - 5; b.x = Math.random() * W; }
+  }
+
+  // spawn fish periodically
+  spawnTimer++;
+  if (spawnTimer > 55) {
+    spawnTimer = 0;
+    if (fishes.length < 9) spawnFish();
+  }
+
+  for (const f of fishes) f.update();
+  fishes = fishes.filter(f => f.alive || f.caught);
+
+  // hook movement
+  if (caughtFish) {
+    // reel up with fish attached
+    hookY -= REEL_SPEED;
+    caughtFish.x = hookX;
+    caughtFish.y = hookY;
+    if (hookY <= WATER_TOP - 10) {
+      score += caughtFish.points;
+      scoreEl.textContent = 'Очки: ' + score;
+      fishes = fishes.filter(f => f !== caughtFish);
+      catchAnimTimer = 40;
+      lastCatch = caughtFish;
+      resetHook();
+    }
+  } else if (lowering) {
+    hookY += HOOK_SPEED;
+    if (hookY > H - 20) hookY = H - 20;
+    // check collision with fish while lowering OR while down
+    for (const f of fishes) {
+      if (f.caught) continue;
+      const dx = f.x - hookX, dy = f.y - hookY;
+      if (Math.sqrt(dx*dx + dy*dy) < f.size * 0.8 + 8) {
+        f.caught = true;
+        caughtFish = f;
+        break;
+      }
+    }
+  } else {
+    // reel up empty hook
+    if (hookY > WATER_TOP - 10) {
+      hookY -= REEL_SPEED;
+      if (hookY < WATER_TOP - 10) hookY = WATER_TOP - 10;
+    }
+    // also allow catching on the way up if fish swims into idle hook
+    for (const f of fishes) {
+      if (f.caught) continue;
+      const dx = f.x - hookX, dy = f.y - hookY;
+      if (hookY > WATER_TOP + 5 && Math.sqrt(dx*dx + dy*dy) < f.size * 0.8 + 8) {
+        f.caught = true;
+        caughtFish = f;
+        break;
+      }
+    }
+  }
+}
+
+let lastCatch = null;
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  // sky
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, WATER_TOP);
+  skyGrad.addColorStop(0, '#aee1f9');
+  skyGrad.addColorStop(1, '#d7f1ff');
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, W, WATER_TOP);
+
+  // sun
+  ctx.fillStyle = '#ffe66d';
+  ctx.beginPath(); ctx.arc(W - 60, 40, 22, 0, Math.PI*2); ctx.fill();
+
+  // water
+  const waterGrad = ctx.createLinearGradient(0, WATER_TOP, 0, H);
+  waterGrad.addColorStop(0, '#4ea8de');
+  waterGrad.addColorStop(1, '#0a3d62');
+  ctx.fillStyle = waterGrad;
+  ctx.fillRect(0, WATER_TOP, W, H - WATER_TOP);
+
+  // waterline
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, WATER_TOP); ctx.lineTo(W, WATER_TOP); ctx.stroke();
+
+  // bubbles
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  for (const b of bubbles) {
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI*2); ctx.fill();
+  }
+
+  // dock
+  ctx.fillStyle = '#8d6e3f';
+  ctx.fillRect(dockX - 70, WATER_TOP - 26, 140, 26);
+  ctx.fillStyle = '#6b4f2c';
+  for (let i = -60; i <= 60; i += 20) {
+    ctx.fillRect(dockX + i - 3, WATER_TOP - 26, 6, 26);
+  }
+
+  // angler (simple)
+  ctx.fillStyle = '#2f3640';
+  ctx.fillRect(dockX - 8, WATER_TOP - 60, 16, 36); // body
+  ctx.fillStyle = '#ffdbac';
+  ctx.beginPath(); ctx.arc(dockX, WATER_TOP - 68, 10, 0, Math.PI*2); ctx.fill(); // head
+  ctx.fillStyle = '#1e272e';
+  ctx.beginPath(); ctx.arc(dockX, WATER_TOP - 74, 9, Math.PI, 0); ctx.fill(); // hat
+
+  // rod
+  ctx.strokeStyle = '#5c4033';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(dockX + 6, WATER_TOP - 55);
+  ctx.lineTo(dockX + 50, WATER_TOP - 50);
+  ctx.stroke();
+
+  // line
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(dockX + 50, WATER_TOP - 50);
+  ctx.lineTo(hookX, hookY);
+  ctx.stroke();
+
+  // fish (sorted so caught one draws on top)
+  for (const f of fishes) if (f !== caughtFish) f.draw();
+  if (caughtFish) caughtFish.draw();
+
+  // hook
+  ctx.strokeStyle = '#dcdde1';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(hookX, hookY + 4, 4, 0.3, Math.PI + 1.3);
+  ctx.stroke();
+
+  // catch popup
+  if (catchAnimTimer > 0 && lastCatch) {
+    catchAnimTimer--;
+    ctx.globalAlpha = Math.min(1, catchAnimTimer / 20);
+    ctx.fillStyle = lastCatch.isTrophy ? '#f9ca24' : '#fff';
+    ctx.font = 'bold 20px Segoe UI, Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      (lastCatch.isTrophy ? '🏆 ТРОФЕЙ! +' : '+') + lastCatch.points,
+      hookX, WATER_TOP - 90
+    );
+    ctx.globalAlpha = 1;
+  }
+}
+
+function loop() {
+  if (!running) return;
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+function startGame() {
+  score = 0;
+  timeLeft = 60;
+  fishes = [];
+  spawnTimer = 0;
+  resetHook();
+  scoreEl.textContent = 'Очки: 0';
+  timerEl.textContent = 'Время: 60';
+  overlay.style.display = 'none';
+  running = true;
+  for (let i = 0; i < 4; i++) spawnFish();
+  clearInterval(timerInterval);
+  timerInterval = setInterval(() => {
+    timeLeft--;
+    timerEl.textContent = 'Время: ' + timeLeft;
+    if (timeLeft <= 0) endGame();
+  }, 1000);
+  requestAnimationFrame(loop);
+}
+
+function endGame() {
+  running = false;
+  clearInterval(timerInterval);
+  overlayTitle.textContent = 'Время вышло!';
+  overlayText.textContent = 'Твой результат: ' + score + ' очков. ' +
+    (score >= 50 ? 'Отличный улов, настоящий рыболов! 🎉' : 'Попробуй ещё раз и поймай рыбку в очках!');
+  startBtn.textContent = 'Играть снова';
+  overlay.style.display = 'flex';
+}
+
+startBtn.addEventListener('click', startGame);
+
+// initial draw (idle scene behind overlay)
+draw();
+</script>
+</body>
+</html>
